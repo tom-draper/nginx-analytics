@@ -181,7 +181,7 @@ func newUIManager(currentLogs []nginx.NGINXLog, period period.Period,
 }
 
 func (dm *DataManager) getCurrentLogs(period period.Period) []nginx.NGINXLog {
-	logs := l.FilterLogs(dm.logs, period)
+	logs := l.FilterSortedLogs(dm.logs, period)
 	if dm.endpointFilter != nil {
 		logs = l.FilterByEndpoint(logs, dm.endpointFilter)
 	}
