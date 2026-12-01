@@ -7,7 +7,6 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/tom-draper/nginx-analytics/tui/internal/logs/nginx"
 	p "github.com/tom-draper/nginx-analytics/tui/internal/logs/period"
-	"github.com/tom-draper/nginx-analytics/tui/internal/logs/user"
 	"github.com/tom-draper/nginx-analytics/tui/internal/ui/dashboard/plot"
 	"github.com/tom-draper/nginx-analytics/tui/internal/ui/styles"
 )
@@ -26,32 +25,8 @@ func NewUsersCard(logs []nginx.NGINXLog, period p.Period) *UsersCard {
 }
 
 func (r *UsersCard) UpdateCalculated(logs []nginx.NGINXLog, period p.Period) {
-	r.count = userCount(logs)
+	r.histogram, r.count = plot.NewUserMicroHistogramFromLogs(logs, 50) // Use default width, will be scaled in render
 	r.rate = float64(r.count) / float64(p.LogRangePeriodHours(logs, period))
-	timestamps := getUserEvents(logs)
-	r.histogram = plot.NewUserMicroHistogram(timestamps, 50) // Use default width, will be scaled in render
-}
-
-func getUserEvents(logs []nginx.NGINXLog) []plot.UserEvent {
-	events := make([]plot.UserEvent, 0, len(logs))
-	for _, log := range logs {
-		if log.Timestamp == nil {
-			continue
-		}
-		userID := user.UserID(log)
-		events = append(events, plot.UserEvent{Timestamp: *log.Timestamp, UserID: userID})
-	}
-
-	return events
-}
-
-func userCount(logs []nginx.NGINXLog) int {
-	userSet := make(map[user.ID]struct{})
-	for _, log := range logs {
-		userID := user.UserID(log)
-		userSet[userID] = struct{}{}
-	}
-	return len(userSet)
 }
 
 func (r *UsersCard) RenderContent(width, height int) string {

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/tom-draper/nginx-analytics/tui/internal/logs/nginx"
 	"github.com/tom-draper/nginx-analytics/tui/internal/logs/user"
 	"github.com/tom-draper/nginx-analytics/tui/internal/ui/styles"
 )
@@ -207,6 +208,65 @@ func NewUserMicroHistogram(events []UserEvent, bucketCount int) MicroHistogram {
 	}
 
 	return MicroHistogram{histogram: histogram}
+}
+
+// NewUserMicroHistogramFromLogs returns the unique user histogram of the
+// timestamped logs, as NewUserMicroHistogram does, and the number of unique
+// users across all logs. Each user's buckets are tracked as a bitmask in a
+// single map, so every log is hashed once, in any order.
+func NewUserMicroHistogramFromLogs(logs []nginx.NGINXLog, bucketCount int) (MicroHistogram, int) {
+	if bucketCount > 64 {
+		users := make(map[user.ID]struct{})
+		events := make([]UserEvent, 0, len(logs))
+		for _, log := range logs {
+			id := user.UserID(log)
+			users[id] = struct{}{}
+			if log.Timestamp != nil {
+				events = append(events, UserEvent{Timestamp: *log.Timestamp, UserID: id})
+			}
+		}
+		return NewUserMicroHistogram(events, bucketCount), len(users)
+	}
+
+	var minTime, maxTime time.Time
+	found := false
+	for _, log := range logs {
+		if log.Timestamp == nil {
+			continue
+		}
+		t := *log.Timestamp
+		if !found || t.Before(minTime) {
+			minTime = t
+		}
+		if !found || t.After(maxTime) {
+			maxTime = t
+		}
+		found = true
+	}
+
+	bucketDuration := time.Duration(0)
+	if bucketCount > 0 && maxTime.After(minTime) {
+		bucketDuration = max(maxTime.Sub(minTime)/time.Duration(bucketCount), time.Nanosecond)
+	}
+
+	histogram := make([]int, max(bucketCount, 0))
+	buckets := make(map[user.ID]uint64)
+	for _, log := range logs {
+		id := user.UserID(log)
+		mask := buckets[id]
+		if log.Timestamp != nil && bucketCount > 0 {
+			bucketIndex := 0
+			if bucketDuration > 0 {
+				bucketIndex = min(int(log.Timestamp.Sub(minTime)/bucketDuration), bucketCount-1)
+			}
+			if bit := uint64(1) << bucketIndex; mask&bit == 0 {
+				mask |= bit
+				histogram[bucketIndex]++
+			}
+		}
+		buckets[id] = mask
+	}
+	return MicroHistogram{histogram: histogram}, len(buckets)
 }
 
 func (h MicroHistogram) Render(width int, color lipgloss.Color) string { // Added 'color lipgloss.Color' parameter
