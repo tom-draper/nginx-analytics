@@ -2,7 +2,6 @@ package cards
 
 import (
 	"fmt"
-	"sort"
 	"strings"
 	"time" // Added for time-related operations
 
@@ -16,7 +15,6 @@ import (
 type SuccessRateCard struct {
 	successRate           float64
 	successRatePerBucket  []float64 // New field to store success rate per bucket
-	timestamps            []time.Time // To get time range for histogram buckets
 }
 
 func NewSuccessRateCard(logs []nginx.NGINXLog, period period.Period) *SuccessRateCard {
@@ -26,99 +24,75 @@ func NewSuccessRateCard(logs []nginx.NGINXLog, period period.Period) *SuccessRat
 }
 
 func (r *SuccessRateCard) UpdateCalculated(logs []nginx.NGINXLog, period period.Period) {
-	r.timestamps = getTimestamps(logs) // Reuse getTimestamps from requests.go or define here
+	const histogramBuckets = 50
+	r.successRatePerBucket = make([]float64, histogramBuckets)
 
-	successCountMap := make(map[time.Time]int)
-	totalCountMap := make(map[time.Time]int)
-
+	// The histogram spans the earliest to latest log, each truncated to the
+	// default bucket interval. Truncation is monotonic, so truncating the
+	// extremes gives the same range as truncating every log.
+	var minRaw, maxRaw time.Time
+	found := false
 	for _, log := range logs {
 		if log.Timestamp == nil || log.Status == nil {
 			continue
 		}
-		timeBucket := nearestBucket(*log.Timestamp, defaultBucketInterval)
-		totalCountMap[timeBucket]++
-		if *log.Status >= 100 && *log.Status < 400 {
-			successCountMap[timeBucket]++
+		t := *log.Timestamp
+		if !found || t.Before(minRaw) {
+			minRaw = t
 		}
+		if !found || t.After(maxRaw) {
+			maxRaw = t
+		}
+		found = true
 	}
 
-	// Collect unique timestamps and sort them
-	var uniqueTimestamps []time.Time
-	for t := range totalCountMap {
-		uniqueTimestamps = append(uniqueTimestamps, t)
-	}
-	// Sort timestamps to ensure consistent histogram order
-	// This relies on `sort.Slice` from `sort` package. If not imported, add `import "sort"`
-	sort.Slice(uniqueTimestamps, func(i, j int) bool {
-		return uniqueTimestamps[i].Before(uniqueTimestamps[j])
-	})
-
-	// Determine the number of buckets for the micro-histogram
-	// This should be dynamic based on card width, or a fixed reasonable number
-	// Let's use a default, e.g., 50 buckets, for `plot.NewMicroHistogram`
-	const histogramBuckets = 50
-
-	// Prepare data for plot.MicroHistogram (converting counts to 0-1 values for `plot`)
-	// We need a list of values that represent success rates over time.
-	// We'll create a list of success rates for each bucket, interpolated if necessary.
-	r.successRatePerBucket = make([]float64, histogramBuckets)
-
-	if len(uniqueTimestamps) > 0 {
-		minTime := uniqueTimestamps[0]
-		maxTime := uniqueTimestamps[len(uniqueTimestamps)-1]
+	if found {
+		minTime := nearestBucket(minRaw, defaultBucketInterval)
+		maxTime := nearestBucket(maxRaw, defaultBucketInterval)
 
 		if minTime.Equal(maxTime) {
-			// All logs in one time bucket. Calculate overall success rate for that bucket.
-			if totalCountMap[minTime] > 0 {
-				r.successRatePerBucket[0] = float64(successCountMap[minTime]) / float64(totalCountMap[minTime])
-			} else {
-				r.successRatePerBucket[0] = 0.0
+			// All logs in one time bucket. Use the overall rate for every bucket.
+			success, total := 0, 0
+			for _, log := range logs {
+				if log.Timestamp == nil || log.Status == nil {
+					continue
+				}
+				total++
+				if *log.Status >= 100 && *log.Status < 400 {
+					success++
+				}
 			}
-			for i := 1; i < histogramBuckets; i++ {
-				r.successRatePerBucket[i] = r.successRatePerBucket[0] // Fill others with the same value
+			rate := float64(success) / float64(total)
+			for i := range r.successRatePerBucket {
+				r.successRatePerBucket[i] = rate
 			}
 		} else {
-			totalDuration := maxTime.Sub(minTime)
-			bucketDuration := totalDuration / time.Duration(histogramBuckets)
+			bucketDuration := maxTime.Sub(minTime) / time.Duration(histogramBuckets)
 			if bucketDuration == 0 { // Prevent division by zero for very short durations
 				bucketDuration = 1 * time.Nanosecond
 			}
 
-			for i := 0; i < histogramBuckets; i++ {
-				bucketStartTime := minTime.Add(time.Duration(i) * bucketDuration)
-				bucketEndTime := minTime.Add(time.Duration(i+1) * bucketDuration)
-
-				successInBucket := 0
-				totalInBucket := 0
-
-				// Aggregate logs that fall into this specific time bucket
-				for _, log := range logs {
-					if log.Timestamp == nil || log.Status == nil {
-						continue
-					}
-					logTime := *log.Timestamp
-					if (logTime.Equal(bucketStartTime) || logTime.After(bucketStartTime)) && logTime.Before(bucketEndTime) {
-						totalInBucket++
-						if *log.Status >= 100 && *log.Status < 400 {
-							successInBucket++
-						}
-					}
+			var success, total [histogramBuckets]int
+			for _, log := range logs {
+				if log.Timestamp == nil || log.Status == nil || log.Timestamp.Before(minTime) {
+					continue
 				}
-
-				if totalInBucket > 0 {
-					r.successRatePerBucket[i] = float64(successInBucket) / float64(totalInBucket)
-				} else {
-					r.successRatePerBucket[i] = 0.0 // No data for this bucket
+				i := log.Timestamp.Sub(minTime) / bucketDuration
+				if i >= histogramBuckets {
+					continue
+				}
+				total[i]++
+				if *log.Status >= 100 && *log.Status < 400 {
+					success[i]++
+				}
+			}
+			for i := range r.successRatePerBucket {
+				if total[i] > 0 {
+					r.successRatePerBucket[i] = float64(success[i]) / float64(total[i])
 				}
 			}
 		}
-	} else {
-		// No logs, all success rates are 0 or -1.
-		for i := range r.successRatePerBucket {
-			r.successRatePerBucket[i] = 0.0 // Or a special value to indicate no data for the bucket
-		}
 	}
-
 
 	// Calculate overall success rate
 	success := successCount(logs)
