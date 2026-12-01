@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
+	"sync"
 	"time"
 
 	"github.com/charmbracelet/x/term"
@@ -57,11 +60,42 @@ func NewLogService(serverURL string, authToken string, logFormat string) *LogSer
 
 // LoadLogs loads and parses nginx logs from either local file or remote server
 func (ls *LogService) LoadLogs(accessPath string, positions []parse.Position, isErrorLog bool, includeCompressed bool) ([]nginx.NGINXLog, []parse.Position, error) {
+	if ls.serverURL == "" && accessPath != "" {
+		return ls.readAndParseLogs(accessPath, positions, isErrorLog, includeCompressed)
+	}
 	result, err := ls.getLogs(accessPath, positions, isErrorLog, includeCompressed)
 	if err != nil {
 		return nil, positions, fmt.Errorf("failed to load logs: %w", err)
 	}
 	return l.ParseNginxLogs(result.Logs, ls.logFormat), result.Positions, nil
+}
+
+// readAndParseLogs parses each local log file as soon as it is read, so only
+// the raw lines of the files currently being read are held in memory, rather
+// than every raw line at once.
+func (ls *LogService) readAndParseLogs(path string, positions []parse.Position, isErrorLog bool, includeCompressed bool) ([]nginx.NGINXLog, []parse.Position, error) {
+	var mu sync.Mutex
+	parsed := make(map[int][]nginx.NGINXLog)
+	newPositions, err := parse.ReadLogs(path, positions, isErrorLog, includeCompressed, func(index int, lines []string) {
+		logs := l.ParseNginxLogs(lines, ls.logFormat)
+		mu.Lock()
+		parsed[index] = logs
+		mu.Unlock()
+	})
+	if err != nil {
+		logger.Log.Printf("Error getting logs: %v", err)
+		return nil, positions, fmt.Errorf("failed to load logs: %w", err)
+	}
+
+	total := 0
+	for _, logs := range parsed {
+		total += len(logs)
+	}
+	logs := make([]nginx.NGINXLog, 0, total)
+	for _, index := range slices.Sorted(maps.Keys(parsed)) {
+		logs = append(logs, parsed[index]...)
+	}
+	return logs, newPositions, nil
 }
 
 // LoadLogSizes loads log size information
