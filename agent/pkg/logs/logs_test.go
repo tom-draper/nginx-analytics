@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -217,5 +218,49 @@ func TestReadLogFileDefersIncompleteLine(t *testing.T) {
 	}
 	if result.Positions[0].Position != int64(len("complete\n")) {
 		t.Fatalf("unexpected position: %d", result.Positions[0].Position)
+	}
+}
+
+func TestReadLogsMatchesGetLogs(t *testing.T) {
+	dirPath := t.TempDir()
+	files := map[string]string{
+		"access.log":   "a1\na2\n",
+		"access.log.1": "b1\n",
+		"access.log.2": "c1\nc2\nc3\n",
+		"error.log":    "e1\n",
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(dirPath, name), []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, path := range []string{dirPath, filepath.Join(dirPath, "access.log.2")} {
+		want, err := GetLogs(path, nil, false, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var mu sync.Mutex
+		byFile := map[int][]string{}
+		positions, err := ReadLogs(path, nil, false, false, func(index int, lines []string) {
+			mu.Lock()
+			defer mu.Unlock()
+			byFile[index] = lines
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var got []string
+		for i := range len(byFile) {
+			got = append(got, byFile[i]...)
+		}
+		if !slices.Equal(got, want.Logs) {
+			t.Errorf("%s: logs = %v, want %v", path, got, want.Logs)
+		}
+		if !slices.Equal(positions, want.Positions) {
+			t.Errorf("%s: positions = %v, want %v", path, positions, want.Positions)
+		}
 	}
 }

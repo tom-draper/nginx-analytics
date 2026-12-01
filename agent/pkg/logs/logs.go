@@ -197,10 +197,71 @@ func newLogScanner(reader io.Reader) *bufio.Scanner {
 }
 
 func GetDirectoryLogs(dirPath string, positions []Position, isErrorLog bool, includeCompressed bool) (LogResult, error) {
+	var fileLogs [][]string
+	newPositions, err := readDirectoryLogs(dirPath, positions, isErrorLog, includeCompressed, func(count int) {
+		fileLogs = make([][]string, count)
+	}, func(index int, lines []string) {
+		fileLogs[index] = lines
+	})
+	if err != nil {
+		return LogResult{}, err
+	}
+	if fileLogs == nil {
+		return LogResult{Logs: []string{}}, nil
+	}
+
+	// Collect results in file order
+	total := 0
+	for _, lines := range fileLogs {
+		total += len(lines)
+	}
+	var allLogs []string
+	if total > 0 {
+		allLogs = make([]string, 0, total)
+		for _, lines := range fileLogs {
+			allLogs = append(allLogs, lines...)
+		}
+	}
+
+	return LogResult{
+		Logs:      allLogs,
+		Positions: newPositions,
+	}, nil
+}
+
+// ReadLogs reads logs like GetLogs but passes each file's lines to fn rather
+// than collecting them all, so callers can process and release one file at a
+// time. fn may be called concurrently; index is the file's position in name
+// order. It returns the updated read positions.
+func ReadLogs(path string, positions []Position, isErrorLog bool, includeCompressed bool, fn func(index int, lines []string)) ([]Position, error) {
+	fileInfo, err := os.Stat(path)
+	if err != nil {
+		return nil, fmt.Errorf("path error: %w", err)
+	}
+	if fileInfo.IsDir() {
+		return readDirectoryLogs(path, positions, isErrorLog, includeCompressed, nil, fn)
+	}
+
+	singlePos := int64(0)
+	if len(positions) > 0 {
+		singlePos = positions[0].Position
+	}
+	result, err := GetLog(path, singlePos)
+	if err != nil {
+		return nil, err
+	}
+	fn(0, result.Logs)
+	return result.Positions, nil
+}
+
+// readDirectoryLogs reads the log files in dirPath concurrently and passes
+// each file's lines to fn. start, if set, is called with the number of files
+// before any reads begin.
+func readDirectoryLogs(dirPath string, positions []Position, isErrorLog bool, includeCompressed bool, start func(count int), fn func(index int, lines []string)) ([]Position, error) {
 	// Read directory entries
 	entries, err := os.ReadDir(dirPath)
 	if err != nil {
-		return LogResult{}, fmt.Errorf("failed to read directory: %w", err)
+		return nil, fmt.Errorf("failed to read directory: %w", err)
 	}
 
 	// Filter log files
@@ -226,22 +287,24 @@ func GetDirectoryLogs(dirPath string, positions []Position, isErrorLog bool, inc
 	sort.Strings(logFiles)
 
 	if len(logFiles) == 0 {
-		return LogResult{Logs: []string{}}, nil
+		return nil, nil
 	}
 
 	// Initialize file positions
 	filePositions, err := initializeFilePositions(dirPath, logFiles, positions)
 	if err != nil {
-		return LogResult{}, err
+		return nil, err
+	}
+	if start != nil {
+		start(len(filePositions))
 	}
 
 	type fileResult struct {
-		logs     []string
 		position Position
 		hasPos   bool
 	}
 
-	// Read all files concurrently, preserving order
+	// Read all files concurrently
 	results := make([]fileResult, len(filePositions))
 	var wg sync.WaitGroup
 
@@ -273,7 +336,8 @@ func GetDirectoryLogs(dirPath string, positions []Position, isErrorLog bool, inc
 					continue
 				}
 
-				r := fileResult{logs: result.Logs}
+				fn(i, result.Logs)
+				var r fileResult
 				if !strings.HasSuffix(filePos.Filename, ".gz") {
 					var pos int64
 					if len(result.Positions) > 0 {
@@ -293,20 +357,13 @@ func GetDirectoryLogs(dirPath string, positions []Position, isErrorLog bool, inc
 
 	wg.Wait()
 
-	// Collect results in order
-	var allLogs []string
 	var newPositions []Position
 	for _, r := range results {
-		allLogs = append(allLogs, r.logs...)
 		if r.hasPos {
 			newPositions = append(newPositions, r.position)
 		}
 	}
-
-	return LogResult{
-		Logs:      allLogs,
-		Positions: newPositions,
-	}, nil
+	return newPositions, nil
 }
 
 // initializeFilePositions initializes positions for each log file
