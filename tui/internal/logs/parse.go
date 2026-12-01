@@ -2,6 +2,7 @@ package logs
 
 import (
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -214,38 +215,110 @@ func getCompiledFormat(logFormat string) *compiledFormat {
 // Access log parsing
 // ---------------------------------------------------------------------------
 
+// minParseChunk is the smallest number of lines worth parsing on its own
+// goroutine.
+const minParseChunk = 20_000
+
+// ParseNginxLogs parses access log lines, in parallel for large inputs. The
+// returned logs hold no references into the input lines, so the raw text can
+// be garbage collected once parsing finishes.
 func ParseNginxLogs(logs []string, logFormat string) []nginx.NGINXLog {
 	cf := getCompiledFormat(logFormat)
-	var data []nginx.NGINXLog
 
-	get := func(matches []string, idx int) string {
-		if idx > 0 && idx < len(matches) {
-			return matches[idx]
-		}
-		return ""
+	workers := min(runtime.GOMAXPROCS(0), (len(logs)+minParseChunk-1)/minParseChunk)
+	if workers <= 1 {
+		return parseChunk(logs, cf)
 	}
 
-	for _, row := range logs {
+	chunkSize := (len(logs) + workers - 1) / workers
+	results := make([][]nginx.NGINXLog, workers)
+	var wg sync.WaitGroup
+	for i := range workers {
+		lo := i * chunkSize
+		hi := min(lo+chunkSize, len(logs))
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			results[i] = parseChunk(logs[lo:hi], cf)
+		}()
+	}
+	wg.Wait()
+
+	total := 0
+	for _, r := range results {
+		total += len(r)
+	}
+	data := make([]nginx.NGINXLog, 0, total)
+	for _, r := range results {
+		data = append(data, r...)
+	}
+	return data
+}
+
+// parseChunk parses lines sequentially. Repeated field values (IPs, user
+// agents, paths, ...) are interned so each distinct value is stored once, and
+// timestamps and integers are allocated in slabs rather than individually.
+func parseChunk(lines []string, cf *compiledFormat) []nginx.NGINXLog {
+	data := make([]nginx.NGINXLog, 0, len(lines))
+	times := make([]time.Time, 0, len(lines))
+	ints := make([]int, 0, 2*len(lines))
+	interned := make(map[string]string)
+
+	get := func(matches []string, idx int) string {
+		if idx <= 0 || idx >= len(matches) || matches[idx] == "" {
+			return ""
+		}
+		value := matches[idx]
+		if v, ok := interned[value]; ok {
+			return v
+		}
+		// Clone so the value does not keep the whole raw line alive.
+		value = strings.Clone(value)
+		interned[value] = value
+		return value
+	}
+	getInt := func(matches []string, idx int) *int {
+		if idx <= 0 || idx >= len(matches) {
+			return nil
+		}
+		v, err := strconv.Atoi(matches[idx])
+		if err != nil {
+			return nil
+		}
+		ints = append(ints, v)
+		return &ints[len(ints)-1]
+	}
+
+	for _, row := range lines {
 		matches := cf.regex.FindStringSubmatch(row)
 		if len(matches) == 0 {
 			continue
 		}
 
-		logData := nginx.NGINXLog{
-			IPAddress:    get(matches, cf.fields.IPAddress),
-			Timestamp:    parseDate(get(matches, cf.fields.Timestamp)),
+		ipAddress := get(matches, cf.fields.IPAddress)
+		if ipAddress == "" {
+			continue
+		}
+
+		var timestamp *time.Time
+		if idx := cf.fields.Timestamp; idx > 0 && idx < len(matches) {
+			if t := parseDate(matches[idx]); t != nil {
+				times = append(times, *t)
+				timestamp = &times[len(times)-1]
+			}
+		}
+
+		data = append(data, nginx.NGINXLog{
+			IPAddress:    ipAddress,
+			Timestamp:    timestamp,
 			Method:       get(matches, cf.fields.Method),
 			Path:         get(matches, cf.fields.Path),
 			HTTPVersion:  get(matches, cf.fields.HTTPVersion),
-			Status:       parseIntPtr(get(matches, cf.fields.Status)),
-			ResponseSize: parseIntPtr(get(matches, cf.fields.ResponseSize)),
+			Status:       getInt(matches, cf.fields.Status),
+			ResponseSize: getInt(matches, cf.fields.ResponseSize),
 			Referrer:     get(matches, cf.fields.Referrer),
 			UserAgent:    get(matches, cf.fields.UserAgent),
-		}
-
-		if logData.IPAddress != "" {
-			data = append(data, logData)
-		}
+		})
 	}
 
 	return data
