@@ -226,13 +226,16 @@ const minParseChunk = 20_000
 func ParseNginxLogs(logs []string, logFormat string) []nginx.NGINXLog {
 	cf := getCompiledFormat(logFormat)
 
+	// Each chunk parses into its own region of one shared slice, then the
+	// regions are compacted, so the parsed logs are never held twice.
+	data := make([]nginx.NGINXLog, len(logs))
 	workers := min(runtime.GOMAXPROCS(0), (len(logs)+minParseChunk-1)/minParseChunk)
 	if workers <= 1 {
-		return parseChunk(logs, cf)
+		return data[:parseChunk(logs, cf, data)]
 	}
 
 	chunkSize := (len(logs) + workers - 1) / workers
-	results := make([][]nginx.NGINXLog, workers)
+	counts := make([]int, workers)
 	var wg sync.WaitGroup
 	for i := range workers {
 		lo := i * chunkSize
@@ -240,27 +243,27 @@ func ParseNginxLogs(logs []string, logFormat string) []nginx.NGINXLog {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			results[i] = parseChunk(logs[lo:hi], cf)
+			counts[i] = parseChunk(logs[lo:hi], cf, data[lo:hi])
 		}()
 	}
 	wg.Wait()
 
-	total := 0
-	for _, r := range results {
-		total += len(r)
+	n := 0
+	for i, count := range counts {
+		lo := i * chunkSize
+		n += copy(data[n:], data[lo:lo+count])
 	}
-	data := make([]nginx.NGINXLog, 0, total)
-	for _, r := range results {
-		data = append(data, r...)
-	}
-	return data
+	clear(data[n:]) // drop references held by the unused tail
+	return data[:n]
 }
 
-// parseChunk parses lines sequentially. Repeated field values (IPs, user
-// agents, paths, ...) are interned so each distinct value is stored once, and
-// timestamps and integers are allocated in slabs rather than individually.
-func parseChunk(lines []string, cf *compiledFormat) []nginx.NGINXLog {
-	data := make([]nginx.NGINXLog, 0, len(lines))
+// parseChunk parses lines sequentially into dst, which must be at least as
+// long as lines, and returns the number of logs written. Repeated field
+// values (IPs, user agents, paths, ...) are interned so each distinct value
+// is stored once, and timestamps and integers are allocated in slabs rather
+// than individually.
+func parseChunk(lines []string, cf *compiledFormat, dst []nginx.NGINXLog) int {
+	n := 0
 	times := make([]time.Time, 0, len(lines))
 	ints := make([]int, 0, 2*len(lines))
 	interned := make(map[string]string)
@@ -316,7 +319,7 @@ func parseChunk(lines []string, cf *compiledFormat) []nginx.NGINXLog {
 			}
 		}
 
-		data = append(data, nginx.NGINXLog{
+		dst[n] = nginx.NGINXLog{
 			IPAddress:    ipAddress,
 			Timestamp:    timestamp,
 			Method:       get(matches, cf.fields.Method),
@@ -326,10 +329,11 @@ func parseChunk(lines []string, cf *compiledFormat) []nginx.NGINXLog {
 			ResponseSize: getInt(matches, cf.fields.ResponseSize),
 			Referrer:     get(matches, cf.fields.Referrer),
 			UserAgent:    get(matches, cf.fields.UserAgent),
-		})
+		}
+		n++
 	}
 
-	return data
+	return n
 }
 
 func parseDate(dateStr string) *time.Time {

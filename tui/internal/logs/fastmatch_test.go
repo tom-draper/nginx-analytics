@@ -1,9 +1,12 @@
 package logs
 
 import (
+	"fmt"
 	"math/rand/v2"
 	"slices"
 	"testing"
+
+	"github.com/tom-draper/nginx-analytics/tui/internal/logs/nginx"
 )
 
 const combinedFormat = `$remote_addr - $remote_user [$time_local] "$request" $status $body_bytes_sent "$http_referer" "$http_user_agent"`
@@ -100,6 +103,29 @@ func TestFastMatcherHandlesCommonLines(t *testing.T) {
 	for _, line := range fastMatchLines[:2] {
 		if !cf.fast.match(line, buf) {
 			t.Errorf("fast matcher rejected %q", line)
+		}
+	}
+}
+
+func TestParseNginxLogsParallelKeepsOrder(t *testing.T) {
+	lines := make([]string, 3*minParseChunk+7)
+	for i := range lines {
+		if i%11 == 0 {
+			lines[i] = "garbage"
+			continue
+		}
+		lines[i] = fmt.Sprintf(`10.0.%d.%d - - [10/Oct/2023:13:55:36 +0000] "GET /p/%d HTTP/1.1" 200 %d "-" "ua"`, i/256%256, i%256, i, i)
+	}
+
+	got := ParseNginxLogs(lines, combinedFormat)
+	want := make([]nginx.NGINXLog, len(lines))
+	want = want[:parseChunk(lines, getCompiledFormat(combinedFormat), want)]
+	if len(got) != len(want) {
+		t.Fatalf("got %d logs, want %d", len(got), len(want))
+	}
+	for i := range got {
+		if got[i].Path != want[i].Path || *got[i].ResponseSize != *want[i].ResponseSize {
+			t.Fatalf("log %d: got %s, want %s", i, got[i].Path, want[i].Path)
 		}
 	}
 }
