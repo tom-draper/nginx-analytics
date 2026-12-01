@@ -22,9 +22,9 @@ import (
 )
 
 const (
-	// maxStoredLogs limits memory usage by rotating old logs
-	// At ~500 bytes per log, 100k logs = ~50MB
-	maxStoredLogs = 100000
+	// maxStoredLogs bounds memory use. When exceeded, the oldest logs are
+	// dropped so the dashboard always shows a contiguous, most recent window.
+	maxStoredLogs = 2_000_000
 )
 
 // Model represents the main application state
@@ -122,6 +122,8 @@ func newDataManager(cfg config.Config, serverURL string, authToken string) *Data
 	if err != nil {
 		logs = []nginx.NGINXLog{}
 	}
+	l.SortByTimestamp(logs)
+	logs = l.TrimOldest(logs, maxStoredLogs)
 
 	logSizes, err := logService.LoadLogSizes(cfg.AccessPath)
 	if err != nil {
@@ -274,14 +276,8 @@ func (dm *DataManager) appendNewLogs(newLogs []nginx.NGINXLog) {
 		return
 	}
 
-	dm.logs = append(dm.logs, newLogs...)
-
-	// Rotate logs if we exceed the maximum
-	if len(dm.logs) > maxStoredLogs {
-		// Keep the most recent logs, discard old ones
-		excess := len(dm.logs) - maxStoredLogs
-		dm.logs = dm.logs[excess:]
-	}
+	dm.logs = l.MergeSorted(dm.logs, newLogs)
+	dm.logs = l.TrimOldest(dm.logs, maxStoredLogs)
 }
 
 func (dm *DataManager) getPositions() []parse.Position {
