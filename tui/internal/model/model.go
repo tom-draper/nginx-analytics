@@ -613,6 +613,25 @@ func (m Model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	inSelectMode := selectable != nil && selectable.IsInSelectMode()
 
+	// While selecting in a list card, typed characters search its rows
+	searchable, _ := selectable.(c.SearchableCard)
+	if searchable != nil && inSelectMode {
+		switch msg.Type {
+		case tea.KeyRunes, tea.KeySpace:
+			if !msg.Alt {
+				searchable.AppendSearch(string(msg.Runes))
+				return m, nil
+			}
+		case tea.KeyBackspace:
+			searchable.BackspaceSearch()
+			return m, nil
+		case tea.KeyEsc:
+			if searchable.ClearSearch() {
+				return m, nil
+			}
+		}
+	}
+
 	switch {
 	case key.Matches(msg, m.uiManager.keys.Quit):
 		// If in select mode, exit select mode instead of quitting
@@ -867,6 +886,9 @@ func (m Model) getHelpText() string {
 			// In select mode - show select controls
 			if _, isLocation := activeCard.Renderer.(*c.LocationsCard); isLocation {
 				return "← → select    [enter] filter    [q] exit select mode  "
+			}
+			if _, ok := activeCard.Renderer.(c.SearchableCard); ok {
+				return "type to search    ↑ ↓ select    [enter] filter    [esc] exit select mode  "
 			}
 			return "↑ ↓ select    [enter] filter    [q] exit select mode  "
 		}

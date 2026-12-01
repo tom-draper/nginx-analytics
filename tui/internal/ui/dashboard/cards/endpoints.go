@@ -27,6 +27,8 @@ type endpointID struct {
 type EndpointsCard struct {
 	endpoints     []endpoint
 	sorted        []endpoint
+	matches       []endpoint
+	query         string
 	selectMode    bool
 	selectedIndex int
 	scrollOffset  int
@@ -65,7 +67,13 @@ func (p *EndpointsCard) RenderContent(width, height int) string {
 		return strings.Join(lines[:height], "\n")
 	}
 
-	endpoints := p.sorted
+	return withSearchLine(p.query, len(p.matches), width, height, func(height int) string {
+		return p.renderRows(width, height)
+	})
+}
+
+func (p *EndpointsCard) renderRows(width, height int) string {
+	endpoints := p.matches
 	if p.selectMode {
 		p.ensureSelectionVisible(height)
 	} else {
@@ -82,11 +90,8 @@ func (p *EndpointsCard) RenderContent(width, height int) string {
 	end := min(start+height, len(endpoints))
 	visibleEndpoints := endpoints[start:end]
 
-	// Find max count for scaling bars
-	maxCount := endpoints[0].count
-
-
-
+	// Scale bars to the busiest endpoint overall so searching keeps proportions
+	maxCount := p.sorted[0].count
 	normalTextStyle := lipgloss.NewStyle().
 		Foreground(lipgloss.Color("15")) // White/default text
 
@@ -213,7 +218,10 @@ func (p *EndpointsCard) RenderContent(width, height int) string {
 func (r *EndpointsCard) UpdateCalculated(logs []nginx.NGINXLog, period period.Period) {
 	r.endpoints = getEndpoints(logs)
 	r.sorted = r.sortEndpoints()
+	r.matches = filterBy(r.sorted, r.query, endpointText)
 }
+
+func endpointText(ep endpoint) string { return ep.path }
 
 func (r *EndpointsCard) sortEndpoints() []endpoint {
 	sorted := make([]endpoint, len(r.endpoints))
@@ -276,6 +284,7 @@ func (r *EndpointsCard) EnterSelectMode() {
 func (r *EndpointsCard) ExitSelectMode() {
 	r.selectMode = false
 	r.scrollOffset = 0
+	r.setQuery("")
 }
 
 func (r *EndpointsCard) IsInSelectMode() bool {
@@ -289,7 +298,7 @@ func (r *EndpointsCard) SelectUp() {
 }
 
 func (r *EndpointsCard) SelectDown() {
-	if r.selectedIndex < len(r.sorted)-1 {
+	if r.selectedIndex < len(r.matches)-1 {
 		r.selectedIndex++
 	}
 }
@@ -303,7 +312,7 @@ func (r *EndpointsCard) SelectRight() {
 }
 
 func (r *EndpointsCard) HasSelection() bool {
-	_, ok := selectedItem(r.selectMode, r.selectedIndex, r.sorted)
+	_, ok := selectedItem(r.selectMode, r.selectedIndex, r.matches)
 	return ok
 }
 
@@ -311,11 +320,33 @@ func (r *EndpointsCard) ClearSelection() {
 	r.selectedIndex = 0
 	r.selectMode = false
 	r.scrollOffset = 0
+	r.setQuery("")
+}
+
+// SearchableCard interface implementation
+
+func (r *EndpointsCard) AppendSearch(text string) { r.setQuery(r.query + text) }
+func (r *EndpointsCard) BackspaceSearch()         { r.setQuery(trimLastRune(r.query)) }
+func (r *EndpointsCard) SearchQuery() string      { return r.query }
+
+func (r *EndpointsCard) ClearSearch() bool {
+	if r.query == "" {
+		return false
+	}
+	r.setQuery("")
+	return true
+}
+
+func (r *EndpointsCard) setQuery(query string) {
+	r.query = query
+	r.matches = filterBy(r.sorted, query, endpointText)
+	r.selectedIndex = 0
+	r.scrollOffset = 0
 }
 
 // GetSelectedEndpoint returns the currently selected endpoint filter, or nil if none selected
 func (r *EndpointsCard) GetSelectedEndpoint() *EndpointFilter {
-	ep, ok := selectedItem(r.selectMode, r.selectedIndex, r.sorted)
+	ep, ok := selectedItem(r.selectMode, r.selectedIndex, r.matches)
 	if !ok {
 		return nil
 	}
@@ -327,12 +358,12 @@ func (r *EndpointsCard) GetSelectedEndpoint() *EndpointFilter {
 }
 
 func (r *EndpointsCard) ensureSelectionVisible(height int) {
-	if height <= 0 || len(r.sorted) == 0 {
+	if height <= 0 || len(r.matches) == 0 {
 		r.scrollOffset = 0
 		return
 	}
 
-	maxOffset := max(len(r.sorted)-height, 0)
+	maxOffset := max(len(r.matches)-height, 0)
 	r.scrollOffset = min(max(r.scrollOffset, 0), maxOffset)
 
 	if r.selectedIndex < r.scrollOffset {

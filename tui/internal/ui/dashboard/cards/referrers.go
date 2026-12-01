@@ -27,6 +27,8 @@ type referrerID struct {
 type ReferrersCard struct {
 	referrers     []referrer
 	sorted        []referrer
+	matches       []referrer
+	query         string
 	selectMode     bool
 	selectedIndex int
 }
@@ -66,10 +68,21 @@ func (p *ReferrersCard) RenderContent(width, height int) string {
 		return strings.Join(lines[:height], "\n")
 	}
 
-	referrers := p.sorted
+	return withSearchLine(p.query, len(p.matches), width, height, func(height int) string {
+		return p.renderRows(width, height)
+	})
+}
+
+func (p *ReferrersCard) renderRows(width, height int) string {
+	// Scroll so the selection stays visible, and scale bars to the full list
+	start := 0
+	if p.selectMode {
+		start = max(p.selectedIndex-height+1, 0)
+	}
+	referrers := p.matches[min(start, len(p.matches)):]
 
 	// Find max count for scaling bars
-	maxCount := referrers[0].count
+	maxCount := p.sorted[0].count
 
 	// Define lipgloss styles for the bars
 	barStyle := lipgloss.NewStyle().
@@ -101,7 +114,7 @@ func (p *ReferrersCard) RenderContent(width, height int) string {
 		}
 
 		ep := referrers[i]
-		isSelected := p.selectMode && i == p.selectedIndex
+		isSelected := p.selectMode && start+i == p.selectedIndex
 
 		// Calculate bar length proportional to count, using full width
 		barLength := 0
@@ -166,6 +179,7 @@ func (p *ReferrersCard) RenderContent(width, height int) string {
 func (r *ReferrersCard) UpdateCalculated(logs []nginx.NGINXLog, period period.Period) {
 	r.referrers = getReferrers(logs)
 	r.sorted = r.sortReferrers()
+	r.matches = filterBy(r.sorted, r.query, referrerText)
 }
 
 func (r *ReferrersCard) sortReferrers() []referrer {
@@ -231,6 +245,7 @@ func (r *ReferrersCard) EnterSelectMode() {
 
 func (r *ReferrersCard) ExitSelectMode() {
 	r.selectMode = false
+	r.setQuery("")
 }
 
 func (r *ReferrersCard) IsInSelectMode() bool {
@@ -244,7 +259,7 @@ func (r *ReferrersCard) SelectUp() {
 }
 
 func (r *ReferrersCard) SelectDown() {
-	if r.selectedIndex < len(r.sorted)-1 {
+	if r.selectedIndex < len(r.matches)-1 {
 		r.selectedIndex++
 	}
 }
@@ -258,18 +273,41 @@ func (r *ReferrersCard) SelectRight() {
 }
 
 func (r *ReferrersCard) HasSelection() bool {
-	_, ok := selectedItem(r.selectMode, r.selectedIndex, r.sorted)
+	_, ok := selectedItem(r.selectMode, r.selectedIndex, r.matches)
 	return ok
 }
 
 func (r *ReferrersCard) ClearSelection() {
 	r.selectedIndex = 0
 	r.selectMode = false
+	r.setQuery("")
 }
+
+// SearchableCard interface implementation
+
+func (r *ReferrersCard) AppendSearch(text string) { r.setQuery(r.query + text) }
+func (r *ReferrersCard) BackspaceSearch()         { r.setQuery(trimLastRune(r.query)) }
+func (r *ReferrersCard) SearchQuery() string      { return r.query }
+
+func (r *ReferrersCard) ClearSearch() bool {
+	if r.query == "" {
+		return false
+	}
+	r.setQuery("")
+	return true
+}
+
+func (r *ReferrersCard) setQuery(query string) {
+	r.query = query
+	r.matches = filterBy(r.sorted, query, referrerText)
+	r.selectedIndex = 0
+}
+
+func referrerText(item referrer) string { return item.path }
 
 // GetSelectedReferrer returns the currently selected referrer filter, or nil if none selected
 func (r *ReferrersCard) GetSelectedReferrer() *ReferrerFilter {
-	ref, ok := selectedItem(r.selectMode, r.selectedIndex, r.sorted)
+	ref, ok := selectedItem(r.selectMode, r.selectedIndex, r.matches)
 	if !ok {
 		return nil
 	}
