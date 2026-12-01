@@ -647,7 +647,7 @@ func getRequests(logs []nginx.NGINXLog, interval time.Duration) []point[int] {
 }
 
 func getUsers(logs []nginx.NGINXLog, interval time.Duration) []point[int] {
-	userBuckets := make(map[time.Time]map[string]struct{})
+	userBuckets := make(map[time.Time]map[u.ID]struct{})
 	for _, log := range logs {
 		if log.Timestamp == nil {
 			continue
@@ -655,7 +655,7 @@ func getUsers(logs []nginx.NGINXLog, interval time.Duration) []point[int] {
 		timeBucket := nearestBucket(*log.Timestamp, interval)
 		userID := u.UserID(log)
 		if userBuckets[timeBucket] == nil {
-			userBuckets[timeBucket] = make(map[string]struct{})
+			userBuckets[timeBucket] = make(map[u.ID]struct{})
 		}
 		userBuckets[timeBucket][userID] = struct{}{}
 	}
