@@ -255,6 +255,9 @@ func parseDate(dateStr string) *time.Time {
 	if dateStr == "" {
 		return nil
 	}
+	if t, ok := parseTimeLocal(dateStr); ok {
+		return &t
+	}
 
 	// Replace first colon with space and capitalize month abbreviation
 	dateStr = dateColonRegex.ReplaceAllString(dateStr, "$1 ")
@@ -278,6 +281,71 @@ func parseDate(dateStr string) *time.Time {
 	}
 
 	return nil
+}
+
+var monthAbbrevs = [...]string{"jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"}
+
+// parseTimeLocal parses nginx's $time_local format (02/Jan/2006:15:04:05 -0700)
+// without regexes or allocations. It reports false for any other format.
+func parseTimeLocal(s string) (time.Time, bool) {
+	if len(s) != 26 || s[2] != '/' || s[6] != '/' || s[11] != ':' || s[14] != ':' ||
+		s[17] != ':' || s[20] != ' ' || (s[21] != '+' && s[21] != '-') {
+		return time.Time{}, false
+	}
+	digits := func(i, n int) (int, bool) {
+		v := 0
+		for _, c := range []byte(s[i : i+n]) {
+			if c < '0' || c > '9' {
+				return 0, false
+			}
+			v = v*10 + int(c-'0')
+		}
+		return v, true
+	}
+	month := 0
+	for i, abbrev := range monthAbbrevs {
+		if strings.EqualFold(s[3:6], abbrev) {
+			month = i + 1
+			break
+		}
+	}
+	day, ok1 := digits(0, 2)
+	year, ok2 := digits(7, 4)
+	hour, ok3 := digits(12, 2)
+	minute, ok4 := digits(15, 2)
+	second, ok5 := digits(18, 2)
+	tzHour, ok6 := digits(22, 2)
+	tzMinute, ok7 := digits(24, 2)
+	if month == 0 || !(ok1 && ok2 && ok3 && ok4 && ok5 && ok6 && ok7) ||
+		day < 1 || day > 31 || hour > 23 || minute > 59 || second > 60 || tzMinute > 59 {
+		return time.Time{}, false
+	}
+
+	offset := tzHour*3600 + tzMinute*60
+	if s[21] == '-' {
+		offset = -offset
+	}
+	loc := time.UTC
+	if offset != 0 {
+		loc = fixedZone(offset)
+	}
+	t := time.Date(year, time.Month(month), day, hour, minute, second, 0, loc)
+	if t.Day() != day {
+		return time.Time{}, false // e.g. 31/Feb normalised into March
+	}
+	return t, true
+}
+
+var zoneCache sync.Map // offset seconds -> *time.Location
+
+// fixedZone returns a shared location per UTC offset so parsed timestamps
+// don't each allocate their own zone.
+func fixedZone(offset int) *time.Location {
+	if loc, ok := zoneCache.Load(offset); ok {
+		return loc.(*time.Location)
+	}
+	loc, _ := zoneCache.LoadOrStore(offset, time.FixedZone("", offset))
+	return loc.(*time.Location)
 }
 
 func parseIntPtr(s string) *int {

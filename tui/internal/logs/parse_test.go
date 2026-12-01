@@ -1,6 +1,7 @@
 package logs
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -405,5 +406,48 @@ func BenchmarkParseNginxErrors(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		ParseNginxErrors(input)
+	}
+}
+
+func TestParseTimeLocalMatchesTimeParse(t *testing.T) {
+	inputs := []string{
+		"01/Jan/2024:12:00:00 +0000",
+		"15/Mar/2024:10:30:45 -0500",
+		"29/feb/2024:23:59:59 +0530",
+		"31/DEC/1999:00:00:00 +1400",
+	}
+	for _, input := range inputs {
+		got, ok := parseTimeLocal(input)
+		if !ok {
+			t.Fatalf("parseTimeLocal(%q) failed", input)
+		}
+		normalised := input[:3] + strings.ToUpper(input[3:4]) + strings.ToLower(input[4:6]) + input[6:]
+		want, err := time.Parse("02/Jan/2006:15:04:05 -0700", normalised)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !got.Equal(want) {
+			t.Errorf("parseTimeLocal(%q) = %v, want %v", input, got, want)
+		}
+		_, gotOffset := got.Zone()
+		_, wantOffset := want.Zone()
+		if gotOffset != wantOffset {
+			t.Errorf("parseTimeLocal(%q) offset = %d, want %d", input, gotOffset, wantOffset)
+		}
+	}
+}
+
+func TestParseTimeLocalRejectsInvalid(t *testing.T) {
+	for _, input := range []string{
+		"",
+		"2024-01-01T12:00:00Z",
+		"31/Feb/2024:12:00:00 +0000",
+		"01/Foo/2024:12:00:00 +0000",
+		"01/Jan/2024:25:00:00 +0000",
+		"01/Jan/2024 12:00:00 +0000",
+	} {
+		if _, ok := parseTimeLocal(input); ok {
+			t.Errorf("parseTimeLocal(%q) succeeded, want failure", input)
+		}
 	}
 }
