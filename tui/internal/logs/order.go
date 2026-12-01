@@ -2,8 +2,10 @@ package logs
 
 import (
 	"slices"
+	"sort"
 
 	"github.com/tom-draper/nginx-analytics/tui/internal/logs/nginx"
+	"github.com/tom-draper/nginx-analytics/tui/internal/logs/period"
 )
 
 // compareTimestamp orders logs oldest first. Logs without a timestamp sort
@@ -61,4 +63,15 @@ func TrimOldest(logs []nginx.NGINXLog, limit int) []nginx.NGINXLog {
 		return logs
 	}
 	return slices.Clone(logs[len(logs)-limit:])
+}
+
+// FilterSortedLogs returns the logs within the period from chronologically
+// sorted logs. It matches FilterLogs but returns a subslice rather than a copy.
+func FilterSortedLogs(logs []nginx.NGINXLog, p period.Period) []nginx.NGINXLog {
+	start := p.Start()
+	i := sort.Search(len(logs), func(i int) bool {
+		t := logs[i].Timestamp
+		return t != nil && t.After(start)
+	})
+	return logs[i:]
 }

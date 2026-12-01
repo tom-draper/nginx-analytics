@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/tom-draper/nginx-analytics/tui/internal/logs/nginx"
+	"github.com/tom-draper/nginx-analytics/tui/internal/logs/period"
 )
 
 func logAt(t time.Time) nginx.NGINXLog {
@@ -82,5 +83,29 @@ func TestTrimOldestKeepsNewest(t *testing.T) {
 	}
 	if got := TrimOldest(logs, 5); len(got) != 3 {
 		t.Fatalf("expected no trimming under limit, got %d", len(got))
+	}
+}
+
+func TestFilterSortedLogsMatchesFilterLogs(t *testing.T) {
+	now := time.Now()
+	var logs []nginx.NGINXLog
+	logs = append(logs, nginx.NGINXLog{IPAddress: "no-time"})
+	for _, age := range []time.Duration{40 * 24 * time.Hour, 8 * 24 * time.Hour, 3 * time.Hour, 30 * time.Minute, time.Minute} {
+		ts := now.Add(-age)
+		logs = append(logs, nginx.NGINXLog{Timestamp: &ts})
+	}
+	SortByTimestamp(logs)
+
+	for _, p := range []period.Period{period.Period24Hours, period.Period1Week, period.Period30Days, period.PeriodAllTime} {
+		want := FilterLogs(logs, p)
+		got := FilterSortedLogs(logs, p)
+		if len(got) != len(want) {
+			t.Fatalf("%v: got %d logs, want %d", p, len(got), len(want))
+		}
+		for i := range got {
+			if !got[i].Timestamp.Equal(*want[i].Timestamp) {
+				t.Fatalf("%v: log %d differs", p, i)
+			}
+		}
 	}
 }
