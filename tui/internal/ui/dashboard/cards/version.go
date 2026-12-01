@@ -21,6 +21,8 @@ type VersionCard struct {
 	detector      version.InlineVersionDetector
 	versions      map[string]int
 	sorted        []versionEntry
+	matches       []versionEntry
+	query         string
 	selectMode     bool
 	selectedIndex int
 }
@@ -60,10 +62,21 @@ func (p *VersionCard) RenderContent(width, height int) string {
 		return strings.Join(lines[:height], "\n")
 	}
 
-	versions := p.sorted
+	return withSearchLine(p.query, len(p.matches), width, height, func(height int) string {
+		return p.renderRows(width, height)
+	})
+}
+
+func (p *VersionCard) renderRows(width, height int) string {
+	// Scroll so the selection stays visible, and scale bars to the full list
+	start := 0
+	if p.selectMode {
+		start = max(p.selectedIndex-height+1, 0)
+	}
+	versions := p.matches[min(start, len(p.matches)):]
 
 	// Find max count for scaling bars
-	maxCount := versions[0].count
+	maxCount := p.sorted[0].count
 
 	normalTextStyle := lipgloss.NewStyle().
 		Foreground(lipgloss.Color("15")) // White/default text
@@ -93,7 +106,7 @@ func (p *VersionCard) RenderContent(width, height int) string {
 			buf.WriteByte('\n')
 		}
 
-		isSelected := p.selectMode && i == p.selectedIndex
+		isSelected := p.selectMode && start+i == p.selectedIndex
 
 		// Calculate bar length proportional to count, using full width
 		barLength := 0
@@ -157,6 +170,7 @@ func (p *VersionCard) RenderContent(width, height int) string {
 func (c *VersionCard) UpdateCalculated(logs []nginx.NGINXLog, period period.Period) {
 	c.versions = c.getVersions(logs)
 	c.sorted = c.sortVersions()
+	c.matches = filterBy(c.sorted, c.query, versionText)
 }
 
 func (c *VersionCard) sortVersions() []versionEntry {
@@ -205,6 +219,7 @@ func (c *VersionCard) EnterSelectMode() {
 
 func (c *VersionCard) ExitSelectMode() {
 	c.selectMode = false
+	c.setQuery("")
 }
 
 func (c *VersionCard) IsInSelectMode() bool {
@@ -218,7 +233,7 @@ func (c *VersionCard) SelectUp() {
 }
 
 func (c *VersionCard) SelectDown() {
-	if c.selectedIndex < len(c.sorted)-1 {
+	if c.selectedIndex < len(c.matches)-1 {
 		c.selectedIndex++
 	}
 }
@@ -232,18 +247,41 @@ func (c *VersionCard) SelectRight() {
 }
 
 func (c *VersionCard) HasSelection() bool {
-	_, ok := selectedItem(c.selectMode, c.selectedIndex, c.sorted)
+	_, ok := selectedItem(c.selectMode, c.selectedIndex, c.matches)
 	return ok
 }
 
 func (c *VersionCard) ClearSelection() {
 	c.selectedIndex = 0
 	c.selectMode = false
+	c.setQuery("")
 }
+
+// SearchableCard interface implementation
+
+func (c *VersionCard) AppendSearch(text string) { c.setQuery(c.query + text) }
+func (c *VersionCard) BackspaceSearch()         { c.setQuery(trimLastRune(c.query)) }
+func (c *VersionCard) SearchQuery() string      { return c.query }
+
+func (c *VersionCard) ClearSearch() bool {
+	if c.query == "" {
+		return false
+	}
+	c.setQuery("")
+	return true
+}
+
+func (c *VersionCard) setQuery(query string) {
+	c.query = query
+	c.matches = filterBy(c.sorted, query, versionText)
+	c.selectedIndex = 0
+}
+
+func versionText(item versionEntry) string { return item.name }
 
 // GetSelectedVersion returns the currently selected version filter
 func (c *VersionCard) GetSelectedVersion() *VersionFilter {
-	ver, ok := selectedItem(c.selectMode, c.selectedIndex, c.sorted)
+	ver, ok := selectedItem(c.selectMode, c.selectedIndex, c.matches)
 	if !ok {
 		return nil
 	}

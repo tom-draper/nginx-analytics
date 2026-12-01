@@ -29,6 +29,8 @@ type DeviceCard struct {
 	detector      useragent.UserAgentDetector
 	clients       map[string]int
 	sorted        []client
+	matches       []client
+	query         string
 	selectMode     bool
 	selectedIndex int
 	mode          DeviceMode
@@ -70,10 +72,21 @@ func (p *DeviceCard) RenderContent(width, height int) string {
 		return strings.Join(lines[:height], "\n")
 	}
 
-	clients := p.sorted
+	return withSearchLine(p.query, len(p.matches), width, height, func(height int) string {
+		return p.renderRows(width, height)
+	})
+}
+
+func (p *DeviceCard) renderRows(width, height int) string {
+	// Scroll so the selection stays visible, and scale bars to the full list
+	start := 0
+	if p.selectMode {
+		start = max(p.selectedIndex-height+1, 0)
+	}
+	clients := p.matches[min(start, len(p.matches)):]
 
 	// Find max count for scaling bars
-	maxCount := clients[0].count
+	maxCount := p.sorted[0].count
 
 	normalTextStyle := lipgloss.NewStyle().
 		Foreground(lipgloss.Color("15")) // White/default text
@@ -103,7 +116,7 @@ func (p *DeviceCard) RenderContent(width, height int) string {
 			buf.WriteByte('\n')
 		}
 
-		isSelected := p.selectMode && i == p.selectedIndex
+		isSelected := p.selectMode && start+i == p.selectedIndex
 
 		// Calculate bar length proportional to count, using full width
 		barLength := 0
@@ -168,6 +181,7 @@ func (c *DeviceCard) UpdateCalculated(logs []nginx.NGINXLog, period period.Perio
 	c.logs = logs
 	c.clients = c.getClients(logs)
 	c.sorted = c.sortClients()
+	c.matches = filterBy(c.sorted, c.query, clientText)
 }
 
 func (c *DeviceCard) sortClients() []client {
@@ -224,6 +238,7 @@ func (c *DeviceCard) EnterSelectMode() {
 
 func (c *DeviceCard) ExitSelectMode() {
 	c.selectMode = false
+	c.setQuery("")
 }
 
 func (c *DeviceCard) IsInSelectMode() bool {
@@ -237,7 +252,7 @@ func (c *DeviceCard) SelectUp() {
 }
 
 func (c *DeviceCard) SelectDown() {
-	if c.selectedIndex < len(c.sorted)-1 {
+	if c.selectedIndex < len(c.matches)-1 {
 		c.selectedIndex++
 	}
 }
@@ -251,18 +266,41 @@ func (c *DeviceCard) SelectRight() {
 }
 
 func (c *DeviceCard) HasSelection() bool {
-	_, ok := selectedItem(c.selectMode, c.selectedIndex, c.sorted)
+	_, ok := selectedItem(c.selectMode, c.selectedIndex, c.matches)
 	return ok
 }
 
 func (c *DeviceCard) ClearSelection() {
 	c.selectedIndex = 0
 	c.selectMode = false
+	c.setQuery("")
 }
+
+// SearchableCard interface implementation
+
+func (c *DeviceCard) AppendSearch(text string) { c.setQuery(c.query + text) }
+func (c *DeviceCard) BackspaceSearch()         { c.setQuery(trimLastRune(c.query)) }
+func (c *DeviceCard) SearchQuery() string      { return c.query }
+
+func (c *DeviceCard) ClearSearch() bool {
+	if c.query == "" {
+		return false
+	}
+	c.setQuery("")
+	return true
+}
+
+func (c *DeviceCard) setQuery(query string) {
+	c.query = query
+	c.matches = filterBy(c.sorted, query, clientText)
+	c.selectedIndex = 0
+}
+
+func clientText(item client) string { return item.name }
 
 // GetSelectedDevice returns the currently selected device filter
 func (c *DeviceCard) GetSelectedDevice() *DeviceFilter {
-	cl, ok := selectedItem(c.selectMode, c.selectedIndex, c.sorted)
+	cl, ok := selectedItem(c.selectMode, c.selectedIndex, c.matches)
 	if !ok {
 		return nil
 	}
@@ -274,6 +312,7 @@ func (c *DeviceCard) CycleMode() {
 	c.mode = (c.mode + 1) % 3
 	c.clients = c.getClients(c.logs)
 	c.sorted = c.sortClients()
+	c.setQuery("")
 }
 
 // GetTitle returns the display title based on current mode
