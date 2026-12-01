@@ -2,6 +2,7 @@ package model
 
 import (
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/charmbracelet/bubbles/help"
@@ -263,10 +264,15 @@ func (dm *DataManager) collectCalculatableCards(cards []c.Card) {
 	}
 }
 
+// updateCardData recalculates every card concurrently. Cards only read the
+// shared logs and write their own state, and the update finishes before the
+// next render.
 func (dm *DataManager) updateCardData(currentLogs []nginx.NGINXLog, period period.Period) {
+	var wg sync.WaitGroup
 	for _, card := range dm.calculatable {
-		card.UpdateCalculated(currentLogs, period)
+		wg.Go(func() { card.UpdateCalculated(currentLogs, period) })
 	}
+	wg.Wait()
 }
 
 func (dm *DataManager) updateSystemCardData(sysInfo system.SystemInfo) {
