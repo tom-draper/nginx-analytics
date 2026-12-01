@@ -379,37 +379,62 @@ func initializeFilePositions(dirPath string, logFiles []string, positions []Posi
 	}
 
 	filePositions := make([]Position, len(logFiles))
+	sizes := make(map[string]int64, len(logFiles))
+	tracked := make(map[string]bool, len(logFiles))
 	for i, filename := range logFiles {
 		position := int64(0)
 		fileID := ""
-		if strings.HasSuffix(filename, ".gz") {
-			position = 0
-		} else {
-			var err error
-			fileID, err = getFileID(filepath.Join(dirPath, filename))
+		if !strings.HasSuffix(filename, ".gz") {
+			info, err := os.Stat(filepath.Join(dirPath, filename))
 			if err != nil {
 				return nil, err
 			}
-			if existingPosition, ok := positionsByID[fileID]; ok {
+			fileID = fileIDFromInfo(info)
+			sizes[filename] = info.Size()
+			if existingPosition, ok := positionsByID[fileID]; ok && fileID != "" {
 				position = existingPosition
+				tracked[filename] = true
 			} else if existingPosition, ok := positionsByFilename[filename]; ok {
 				position = existingPosition
+				tracked[filename] = true
 			}
 		}
 		filePositions[i] = Position{Filename: filename, Position: position, FileID: fileID}
 	}
 
+	resumeCopiedLogs(filePositions, sizes, tracked)
 	return filePositions, nil
 }
 
-func getFileID(filePath string) (string, error) {
-	info, err := os.Stat(filePath)
-	if err != nil {
-		return "", err
+// resumeCopiedLogs handles logrotate's copytruncate, which copies the active
+// log to name.1 and truncates the original in place. The copy is a new file,
+// so it would otherwise be read from the start, duplicating everything
+// already read from the original. When a tracked file has shrunk below its
+// read position and an untracked name.1 is at least that long, the copy
+// resumes from the original's position instead.
+func resumeCopiedLogs(filePositions []Position, sizes map[string]int64, tracked map[string]bool) {
+	indexByName := make(map[string]int, len(filePositions))
+	for i, pos := range filePositions {
+		indexByName[pos.Filename] = i
 	}
+	for _, pos := range filePositions {
+		size, ok := sizes[pos.Filename]
+		if !ok || !tracked[pos.Filename] || size >= pos.Position {
+			continue
+		}
+		copyName := pos.Filename + ".1"
+		j, ok := indexByName[copyName]
+		if !ok || tracked[copyName] || sizes[copyName] < pos.Position {
+			continue
+		}
+		filePositions[j].Position = pos.Position
+	}
+}
+
+func fileIDFromInfo(info os.FileInfo) string {
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok || stat.Ino == 0 {
-		return "", nil
+		return ""
 	}
-	return fmt.Sprintf("%d:%d", stat.Dev, stat.Ino), nil
+	return fmt.Sprintf("%d:%d", stat.Dev, stat.Ino)
 }
