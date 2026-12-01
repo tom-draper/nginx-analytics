@@ -745,9 +745,11 @@ func fillTimeRange[T ~int | ~float64](points []point[T], startTime, endTime time
 		return points
 	}
 
-	pointMap := make(map[time.Time]T)
+	// Key by instant rather than time.Time, which also compares locations, so
+	// buckets from log timestamps match a range from time.Now().
+	pointMap := make(map[int64]T)
 	for _, p := range points {
-		pointMap[nearestBucket(p.timestamp, interval)] = p.value
+		pointMap[nearestBucket(p.timestamp, interval).UnixNano()] = p.value
 	}
 
 	start := nearestBucket(startTime, interval)
@@ -755,7 +757,7 @@ func fillTimeRange[T ~int | ~float64](points []point[T], startTime, endTime time
 
 	var filledPoints []point[T]
 	for t := start; !t.After(end); t = t.Add(interval) {
-		if val, exists := pointMap[t]; exists {
+		if val, exists := pointMap[t.UnixNano()]; exists {
 			filledPoints = append(filledPoints, point[T]{timestamp: t, value: val})
 		} else {
 			filledPoints = append(filledPoints, point[T]{timestamp: t, value: defaultValue})
