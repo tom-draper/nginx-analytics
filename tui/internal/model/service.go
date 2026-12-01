@@ -335,19 +335,34 @@ func NewCardFactory() *CardFactory {
 
 // CreateCards creates all dashboard cards with the given data
 func (cf *CardFactory) CreateCards(currentLogs []nginx.NGINXLog, p period.Period, logSizes parse.LogSizes, serverURL string, authToken string) map[string]*cards.Card {
-	// Create specific card instances
-	successRateCard := cards.NewSuccessRateCard(currentLogs, p)
-	requestsCard := cards.NewRequestsCard(currentLogs, p)
-	usersCard := cards.NewUsersCard(currentLogs, p)
-	endpointsCard := cards.NewEndpointsCard(currentLogs, p)
-	versionsCard := cards.NewVersionCard(currentLogs, p)
-	locationsCard := cards.NewLocationsCard(currentLogs, p, serverURL, authToken)
-	devicesCard := cards.NewDeviceCard(currentLogs, p)
-	activitiesCard := cards.NewActivityCard(currentLogs, p)
+	// Create the log based cards concurrently, as each scans every log.
+	var (
+		wg              sync.WaitGroup
+		successRateCard *cards.SuccessRateCard
+		requestsCard    *cards.RequestsCard
+		usersCard       *cards.UsersCard
+		endpointsCard   *cards.EndpointsCard
+		versionsCard    *cards.VersionCard
+		locationsCard   *cards.LocationsCard
+		devicesCard     *cards.DeviceCard
+		activitiesCard  *cards.ActivityCard
+		usageTimesCard  *cards.UsageTimeCard
+		referrersCard   *cards.ReferrersCard
+	)
+	wg.Go(func() { successRateCard = cards.NewSuccessRateCard(currentLogs, p) })
+	wg.Go(func() { requestsCard = cards.NewRequestsCard(currentLogs, p) })
+	wg.Go(func() { usersCard = cards.NewUsersCard(currentLogs, p) })
+	wg.Go(func() { endpointsCard = cards.NewEndpointsCard(currentLogs, p) })
+	wg.Go(func() { versionsCard = cards.NewVersionCard(currentLogs, p) })
+	wg.Go(func() { locationsCard = cards.NewLocationsCard(currentLogs, p, serverURL, authToken) })
+	wg.Go(func() { devicesCard = cards.NewDeviceCard(currentLogs, p) })
+	wg.Go(func() { activitiesCard = cards.NewActivityCard(currentLogs, p) })
+	wg.Go(func() { usageTimesCard = cards.NewUsageTimeCard(currentLogs, p) })
+	wg.Go(func() { referrersCard = cards.NewReferrersCard(currentLogs, p) })
+	wg.Wait()
+
 	cpusCard := cards.NewCPUCard()
 	memorysCard := cards.NewMemoryCard()
-	usageTimesCard := cards.NewUsageTimeCard(currentLogs, p)
-	referrersCard := cards.NewReferrersCard(currentLogs, p)
 	storagesCard := cards.NewStorageCard()
 	logSizesCard := cards.NewLogSizeCard(logSizes)
 
