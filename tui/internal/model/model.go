@@ -9,6 +9,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
+	"github.com/tom-draper/nginx-analytics/agent/pkg/logger"
 	"github.com/tom-draper/nginx-analytics/tui/internal/config"
 	parse "github.com/tom-draper/nginx-analytics/agent/pkg/logs"
 	"github.com/tom-draper/nginx-analytics/agent/pkg/system"
@@ -83,6 +84,9 @@ type UpdateLogsMsg struct {
 	NewLogs      []nginx.NGINXLog
 	NewPositions []parse.Position
 }
+
+// systemInfoFailedMsg reschedules system polling after a failed fetch.
+type systemInfoFailedMsg struct{}
 
 // New creates a new Model instance
 func New(cfg config.Config, serverURL string, authToken string) Model {
@@ -567,6 +571,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.dataManager.updateSystemCardData(msg.SysInfo)
 		return m, periodicSystemInfoCmd(time.Second*2, m.dataManager.serverURL, m.dataManager.authToken)
 
+	case systemInfoFailedMsg:
+		return m, periodicSystemInfoCmd(time.Second*2, m.dataManager.serverURL, m.dataManager.authToken)
+
 	case UpdateLogsMsg:
 		// Append new logs to existing logs
 		m.dataManager.appendNewLogs(msg.NewLogs)
@@ -902,7 +909,8 @@ func periodicSystemInfoCmd(d time.Duration, serverURL string, authToken string) 
 		systemService := NewSystemService(serverURL, authToken)
 		sysInfo, err := systemService.GetSystemInfo()
 		if err != nil {
-			return nil
+			logger.Log.Printf("Failed to refresh system info: %v", err)
+			return systemInfoFailedMsg{}
 		}
 		return UpdateSystemDataMsg{SysInfo: sysInfo}
 	})
@@ -913,12 +921,13 @@ func periodicLogRefreshCmd(d time.Duration, accessPath, serverURL string, authTo
 	return tea.Tick(d, func(t time.Time) tea.Msg {
 		logService := NewLogService(serverURL, authToken, logFormat)
 
-		// Load new logs starting from the last position
-		// You'll need to modify LoadLogsFromPosition to accept a position parameter
-		// and return only logs after that position
+		// Load logs written since the last positions
 		newLogs, newPositions, err := logService.LoadLogs(accessPath, positions, false, false)
 		if err != nil {
-			return nil
+			// Keep polling from the same positions so a transient failure
+			// does not stop live updates for the rest of the session.
+			logger.Log.Printf("Failed to refresh logs: %v", err)
+			return UpdateLogsMsg{NewPositions: positions}
 		}
 
 		return UpdateLogsMsg{
