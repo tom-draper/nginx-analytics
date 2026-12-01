@@ -187,6 +187,55 @@ func TestGetDirectoryLogsDoesNotDuplicateAfterRotation(t *testing.T) {
 	}
 }
 
+func TestGetDirectoryLogsDoesNotDuplicateAfterCopyTruncate(t *testing.T) {
+	dirPath := t.TempDir()
+	activeLog := filepath.Join(dirPath, "access.log")
+	if err := os.WriteFile(activeLog, []byte("already read\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	initial, err := GetDirectoryLogs(dirPath, nil, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// logrotate copytruncate: copy the active log to a new file, then
+	// truncate the original in place, which keeps its inode.
+	appendFile(t, activeLog, "written after read\n")
+	content, err := os.ReadFile(activeLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dirPath, "access.log.1"), content, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(activeLog, 0); err != nil {
+		t.Fatal(err)
+	}
+	appendFile(t, activeLog, "new\n")
+
+	afterRotation, err := GetDirectoryLogs(dirPath, initial.Positions, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"new", "written after read"}
+	if !slices.Equal(afterRotation.Logs, want) {
+		t.Fatalf("logs after copytruncate = %v, want %v", afterRotation.Logs, want)
+	}
+}
+
+func appendFile(t *testing.T, path, content string) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.WriteString(content); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestReadLogFileSupportsLongLines(t *testing.T) {
 	filePath := filepath.Join(t.TempDir(), "access.log")
 	longLine := strings.Repeat("x", 128*1024)
