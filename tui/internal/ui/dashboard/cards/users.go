@@ -46,7 +46,7 @@ func getUserEvents(logs []nginx.NGINXLog) []plot.UserEvent {
 }
 
 func userCount(logs []nginx.NGINXLog) int {
-	userSet := make(map[string]struct{})
+	userSet := make(map[user.ID]struct{})
 	for _, log := range logs {
 		userID := user.UserID(log)
 		userSet[userID] = struct{}{}

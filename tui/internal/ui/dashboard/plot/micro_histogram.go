@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/tom-draper/nginx-analytics/tui/internal/logs/user"
 	"github.com/tom-draper/nginx-analytics/tui/internal/ui/styles"
 )
 
@@ -140,7 +141,7 @@ func NewMicroHistogram(timestamps []time.Time, bucketCount int) MicroHistogram {
 
 type UserEvent struct {
 	Timestamp time.Time
-	UserID    string
+	UserID    user.ID
 }
 
 func NewUserMicroHistogram(events []UserEvent, bucketCount int) MicroHistogram {
@@ -161,7 +162,7 @@ func NewUserMicroHistogram(events []UserEvent, bucketCount int) MicroHistogram {
 	}
 
 	if minTime.Equal(maxTime) {
-		buckets := make(map[string]struct{})
+		buckets := make(map[user.ID]struct{})
 		for _, e := range events {
 			buckets[e.UserID] = struct{}{}
 		}
@@ -183,9 +184,9 @@ func NewUserMicroHistogram(events []UserEvent, bucketCount int) MicroHistogram {
 	}
 
 	// Track unique users in each bucket
-	buckets := make([]map[string]struct{}, bucketCount)
+	buckets := make([]map[user.ID]struct{}, bucketCount)
 	for i := range buckets {
-		buckets[i] = make(map[string]struct{})
+		buckets[i] = make(map[user.ID]struct{})
 	}
 
 	for _, e := range events {
@@ -257,7 +258,7 @@ func (h MicroHistogram) Render(width int, color lipgloss.Color) string { // Adde
 		pattern := 0
 
 		canvasColLeft := brailleCol * 2
-		canvasColRight := brailleCol * 2 + 1
+		canvasColRight := brailleCol*2 + 1
 
 		dotMap := []struct {
 			yOffset int
