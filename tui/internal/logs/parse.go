@@ -49,6 +49,7 @@ var defaultFieldMapping = fieldMapping{
 
 type compiledFormat struct {
 	regex  *regexp.Regexp
+	fast   *fastMatcher // nil when the format has no exact fast matcher
 	fields fieldMapping
 }
 
@@ -183,7 +184,7 @@ func buildLogRegex(format string) (*compiledFormat, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &compiledFormat{regex: re, fields: fields}, nil
+	return &compiledFormat{regex: re, fast: buildFastMatcher(format), fields: fields}, nil
 }
 
 // Simple cache: one slot (the format never changes at runtime)
@@ -289,9 +290,16 @@ func parseChunk(lines []string, cf *compiledFormat) []nginx.NGINXLog {
 		return &ints[len(ints)-1]
 	}
 
+	var buf []string
+	if cf.fast != nil {
+		buf = make([]string, cf.fast.groups+1)
+	}
+
 	for _, row := range lines {
-		matches := cf.regex.FindStringSubmatch(row)
-		if len(matches) == 0 {
+		var matches []string
+		if cf.fast != nil && cf.fast.match(row, buf) {
+			matches = buf
+		} else if matches = cf.regex.FindStringSubmatch(row); len(matches) == 0 {
 			continue
 		}
 
